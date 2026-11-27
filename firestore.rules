@@ -1,0 +1,951 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Identity & Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedPartner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'ajay.data.acc@gmail.com',
+          'varun.pandey4369@gmail.com'
+        ];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isReqStr(data, field, maxLen) {
+      return (field in data) && data[field] is string && data[field].size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptNum(data, field) {
+      return !(field in data) || data[field] is number;
+    }
+
+    function isSafeStoredUrl(url) {
+      return url is string && (
+        url.size() == 0
+        || (
+          url.size() >= 19
+          && url.size() <= 200
+          && url[0:19] == '/src/assets/images/'
+          && url.matches('^/src/assets/images/[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp)$')
+        )
+        || (url.size() >= 23 && url[0:23] == 'data:image/jpeg;base64,')
+        || (url.size() >= 22 && url[0:22] == 'data:image/png;base64,')
+        || (url.size() >= 23 && url[0:23] == 'data:image/webp;base64,')
+        || (url.size() >= 28 && url[0:28] == 'data:application/pdf;base64,')
+        || (
+          url.size() >= 11
+          && url.size() <= 300
+          && url[0:11] == 'attached://'
+          && url.matches('^attached://[^/\\\\<>"\'`\\r\\n\\t]+$')
+          && !url.matches('.*\\.\\..*')
+        )
+      );
+    }
+
+    function isOptSafeUrl(data, field, maxLen) {
+      return !(field in data) || (
+        data[field] is string
+        && data[field].size() <= maxLen
+        && isSafeStoredUrl(data[field])
+      );
+    }
+
+    function isValidPhotoItem(item) {
+      return item is map
+        && item.keys().hasAll(['url', 'caption'])
+        && item.keys().hasOnly(['url', 'caption'])
+        && item.url is string && item.url.size() <= 150000 && isSafeStoredUrl(item.url)
+        && item.caption is string && item.caption.size() <= 300;
+    }
+
+    function isValidPhotoList(data, field, maxCount) {
+      return !(field in data) || (
+        data[field] is list
+        && data[field].size() <= maxCount
+        && (data[field].size() <= 0 || isValidPhotoItem(data[field][0]))
+        && (data[field].size() <= 1 || isValidPhotoItem(data[field][1]))
+        && (data[field].size() <= 2 || isValidPhotoItem(data[field][2]))
+        && (data[field].size() <= 3 || isValidPhotoItem(data[field][3]))
+        && (data[field].size() <= 4 || isValidPhotoItem(data[field][4]))
+        && (data[field].size() <= 5 || isValidPhotoItem(data[field][5]))
+      );
+    }
+
+    function isScopedRead() {
+      return resource == null || resource.data.projectId == 'main-project';
+    }
+
+    function isImmutableMeta() {
+      return incoming().projectId == existing().projectId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidCreateMeta() {
+      return incoming().projectId == 'main-project'
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    // 1. Project
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'totalBudget', 'currency',
+          'partner1Name', 'partner1Email', 'partner2Name', 'partner2Email',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'address', 'details', 'startDate', 'targetCompletionDate',
+          'totalBudget', 'currency', 'partner1Name', 'partner1Email', 'partner1Phone',
+          'partner2Name', 'partner2Email', 'partner2Phone', 'nextReceiptNumber',
+          'nextTransactionNumber', 'demoDataSeeded', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 160)
+        && isOptStr(data, 'address', 400)
+        && isOptStr(data, 'details', 1500)
+        && isOptStr(data, 'startDate', 20)
+        && isOptStr(data, 'targetCompletionDate', 20)
+        && data.totalBudget is number && data.totalBudget >= 0
+        && isReqStr(data, 'currency', 10)
+        && isReqStr(data, 'partner1Name', 100)
+        && isReqStr(data, 'partner1Email', 160)
+        && isOptStr(data, 'partner1Phone', 30)
+        && isReqStr(data, 'partner2Name', 100)
+        && isReqStr(data, 'partner2Email', 160)
+        && isOptStr(data, 'partner2Phone', 30)
+        && isOptNum(data, 'nextReceiptNumber')
+        && isOptNum(data, 'nextTransactionNumber')
+        && isOptBool(data, 'demoDataSeeded')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /projects/{projectId} {
+      allow get: if isAuthorizedPartner() && isValidId(projectId) && projectId == 'main-project';
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(projectId) && projectId == 'main-project'
+        && isValidProject(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(projectId) && projectId == 'main-project'
+        && isValidProject(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'address', 'details', 'startDate', 'targetCompletionDate',
+          'totalBudget', 'currency', 'partner1Name', 'partner1Email', 'partner1Phone',
+          'partner2Name', 'partner2Email', 'partner2Phone', 'nextReceiptNumber',
+          'nextTransactionNumber', 'demoDataSeeded', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 2. Daily Site Progress Logs
+    function isValidDailyLog(data) {
+      return data.keys().hasAll([
+          'projectId', 'date', 'phase', 'workCompleted', 'supervisor',
+          'workersPresent', 'progressPercent', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'date', 'phase', 'workCompleted', 'workPlanned', 'supervisor',
+          'workersPresent', 'materialsUsed', 'progressPercent', 'issues', 'weather',
+          'notes', 'photos', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'date', 20)
+        && isReqStr(data, 'phase', 80)
+        && isReqStr(data, 'workCompleted', 2000)
+        && isOptStr(data, 'workPlanned', 2000)
+        && isReqStr(data, 'supervisor', 120)
+        && data.workersPresent is number && data.workersPresent >= 0
+        && isOptStr(data, 'materialsUsed', 1000)
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && isOptStr(data, 'issues', 1000)
+        && isOptStr(data, 'weather', 60)
+        && isOptStr(data, 'notes', 1500)
+        && isValidPhotoList(data, 'photos', 6)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /dailyLogs/{logId} {
+      allow get: if isAuthorizedPartner() && isValidId(logId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(logId)
+        && isValidDailyLog(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(logId)
+        && isValidDailyLog(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'phase', 'workCompleted', 'workPlanned', 'supervisor',
+          'workersPresent', 'materialsUsed', 'progressPercent', 'issues',
+          'weather', 'notes', 'photos', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(logId) && existing().projectId == 'main-project';
+    }
+
+    // 3. Expenses & Transactions (Financial Ledger - Terminal Voided Lock, No Silent Delete)
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'projectId', 'txCode', 'date', 'category', 'description', 'amount',
+          'paymentMethod', 'paidBy', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'txCode', 'date', 'category', 'description', 'amount',
+          'vendorId', 'vendorName', 'paymentMethod', 'paidBy', 'paidPersonally',
+          'accountId', 'accountName', 'invoiceUrl', 'invoiceName', 'notes',
+          'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'txCode', 40)
+        && isReqStr(data, 'date', 20)
+        && isReqStr(data, 'category', 60)
+        && isReqStr(data, 'description', 400)
+        && data.amount is number && data.amount >= 0
+        && isOptStr(data, 'vendorId', 128)
+        && isOptStr(data, 'vendorName', 160)
+        && isReqStr(data, 'paymentMethod', 40)
+        && isReqStr(data, 'paidBy', 40)
+        && isOptBool(data, 'paidPersonally')
+        && isOptStr(data, 'accountId', 128)
+        && isOptStr(data, 'accountName', 120)
+        && isOptSafeUrl(data, 'invoiceUrl', 2000)
+        && isOptStr(data, 'invoiceName', 200)
+        && isOptStr(data, 'notes', 1500)
+        && data.status in ['Paid', 'Pending', 'Partially Paid', 'Voided']
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isAuthorizedPartner() && isValidId(expenseId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(expenseId)
+        && isValidExpense(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(expenseId)
+        && isValidExpense(incoming()) && isImmutableMeta()
+        && existing().status != 'Voided'
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'category', 'description', 'amount', 'vendorId', 'vendorName',
+            'paymentMethod', 'paidBy', 'paidPersonally', 'accountId', 'accountName',
+            'invoiceUrl', 'invoiceName', 'notes', 'status', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+        );
+      allow delete: if isAuthorizedPartner() && isValidId(expenseId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 4. Owners Investment (Partner Capital Ledger)
+    function isValidInvestment(data) {
+      return data.keys().hasAll([
+          'projectId', 'date', 'partner', 'entryKind', 'investmentType',
+          'amount', 'paymentMethod', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'date', 'partner', 'entryKind', 'investmentType',
+          'amount', 'paymentMethod', 'accountId', 'accountName', 'counterpartPartner',
+          'proofUrl', 'proofName', 'notes', 'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'date', 20)
+        && data.partner in ['Partner 1', 'Partner 2']
+        && data.entryKind in ['Capital Contribution', 'Personal Payment', 'Reimbursement', 'Withdrawal', 'Partner Settlement']
+        && isReqStr(data, 'investmentType', 60)
+        && data.amount is number && data.amount > 0
+        && isReqStr(data, 'paymentMethod', 40)
+        && isOptStr(data, 'accountId', 128)
+        && isOptStr(data, 'accountName', 120)
+        && isOptStr(data, 'counterpartPartner', 40)
+        && isOptSafeUrl(data, 'proofUrl', 2000)
+        && isOptStr(data, 'proofName', 200)
+        && isOptStr(data, 'notes', 1500)
+        && data.status in ['Confirmed', 'Voided']
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /investments/{investmentId} {
+      allow get: if isAuthorizedPartner() && isValidId(investmentId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(investmentId)
+        && isValidInvestment(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(investmentId)
+        && isValidInvestment(incoming()) && isImmutableMeta()
+        && existing().status != 'Voided'
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'partner', 'entryKind', 'investmentType', 'amount', 'paymentMethod',
+          'accountId', 'accountName', 'counterpartPartner', 'proofUrl', 'proofName',
+          'notes', 'status', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(investmentId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 5. Budget Planning
+    function isValidBudget(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'scope', 'category', 'estimatedAmount',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'scope', 'category', 'estimatedAmount',
+          'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 120)
+        && data.scope in ['Phase', 'Category']
+        && isReqStr(data, 'category', 80)
+        && data.estimatedAmount is number && data.estimatedAmount >= 0
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /budgets/{budgetId} {
+      allow get: if isAuthorizedPartner() && isValidId(budgetId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(budgetId)
+        && isValidBudget(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(budgetId)
+        && isValidBudget(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'scope', 'category', 'estimatedAmount', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(budgetId) && existing().projectId == 'main-project';
+    }
+
+    // 6. Materials & Inventory
+    function isValidMaterial(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'category', 'unit', 'requiredQty', 'purchasedQty',
+          'usedQty', 'currentStock', 'minStockLevel', 'purchaseRate', 'totalPurchaseCost',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'category', 'unit', 'requiredQty', 'purchasedQty',
+          'usedQty', 'currentStock', 'minStockLevel', 'purchaseRate', 'totalPurchaseCost',
+          'supplierId', 'supplierName', 'lastPurchaseDate', 'notes', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 160)
+        && isReqStr(data, 'category', 80)
+        && isReqStr(data, 'unit', 40)
+        && data.requiredQty is number && data.requiredQty >= 0
+        && data.purchasedQty is number && data.purchasedQty >= 0
+        && data.usedQty is number && data.usedQty >= 0
+        && data.currentStock is number && data.currentStock >= 0
+        && data.minStockLevel is number && data.minStockLevel >= 0
+        && data.purchaseRate is number && data.purchaseRate >= 0
+        && data.totalPurchaseCost is number && data.totalPurchaseCost >= 0
+        && isOptStr(data, 'supplierId', 128)
+        && isOptStr(data, 'supplierName', 160)
+        && isOptStr(data, 'lastPurchaseDate', 20)
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /materials/{materialId} {
+      allow get: if isAuthorizedPartner() && isValidId(materialId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(materialId)
+        && isValidMaterial(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(materialId)
+        && isValidMaterial(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'unit', 'requiredQty', 'purchasedQty', 'usedQty',
+          'currentStock', 'minStockLevel', 'purchaseRate', 'totalPurchaseCost',
+          'supplierId', 'supplierName', 'lastPurchaseDate', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(materialId) && existing().projectId == 'main-project';
+    }
+
+    // 7. Inventory Movements
+    function isValidInventoryMovement(data) {
+      return data.keys().hasAll([
+          'projectId', 'materialId', 'materialName', 'date', 'type',
+          'quantity', 'unit', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'materialId', 'materialName', 'date', 'type',
+          'quantity', 'unit', 'rate', 'totalCost', 'supplierName', 'notes',
+          'isDemo', 'createdBy', 'createdAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'materialId', 128)
+        && isReqStr(data, 'materialName', 160)
+        && isReqStr(data, 'date', 20)
+        && data.type in ['Purchase', 'Usage', 'Adjustment']
+        && data.quantity is number
+        && isReqStr(data, 'unit', 40)
+        && isOptNum(data, 'rate')
+        && isOptNum(data, 'totalCost')
+        && isOptStr(data, 'supplierName', 160)
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /inventoryMovements/{movementId} {
+      allow get: if isAuthorizedPartner() && isValidId(movementId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(movementId)
+        && isValidInventoryMovement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAuthorizedPartner() && isValidId(movementId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 8. Workers
+    function isValidWorker(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'workerType', 'dailyWage', 'workCategory',
+          'advancesPaid', 'totalPaid', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'workerType', 'contractorName', 'phone', 'dailyWage',
+          'workCategory', 'advancesPaid', 'totalPaid', 'active', 'notes', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 120)
+        && isReqStr(data, 'workerType', 80)
+        && isOptStr(data, 'contractorName', 160)
+        && isOptStr(data, 'phone', 30)
+        && data.dailyWage is number && data.dailyWage >= 0
+        && isReqStr(data, 'workCategory', 80)
+        && data.advancesPaid is number && data.advancesPaid >= 0
+        && data.totalPaid is number && data.totalPaid >= 0
+        && data.active is bool
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /workers/{workerId} {
+      allow get: if isAuthorizedPartner() && isValidId(workerId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(workerId)
+        && isValidWorker(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(workerId)
+        && isValidWorker(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'workerType', 'contractorName', 'phone', 'dailyWage',
+          'workCategory', 'advancesPaid', 'totalPaid', 'active', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(workerId) && existing().projectId == 'main-project';
+    }
+
+    // 9. Attendance
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'projectId', 'workerId', 'workerName', 'date', 'status', 'overtimeHours',
+          'dailyWageSnapshot', 'earnedAmount', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'workerId', 'workerName', 'date', 'status', 'overtimeHours',
+          'dailyWageSnapshot', 'earnedAmount', 'notes', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'workerId', 128)
+        && isReqStr(data, 'workerName', 120)
+        && isReqStr(data, 'date', 20)
+        && data.status in ['Present', 'Half Day', 'Absent']
+        && data.overtimeHours is number && data.overtimeHours >= 0 && data.overtimeHours <= 24
+        && data.dailyWageSnapshot is number && data.dailyWageSnapshot >= 0
+        && data.earnedAmount is number && data.earnedAmount >= 0
+        && isOptStr(data, 'notes', 500)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /attendance/{attendanceId} {
+      allow get: if isAuthorizedPartner() && isValidId(attendanceId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(attendanceId)
+        && isValidAttendance(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(attendanceId)
+        && isValidAttendance(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'overtimeHours', 'dailyWageSnapshot', 'earnedAmount', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(attendanceId) && existing().projectId == 'main-project';
+    }
+
+    // 10. Labour Payments
+    function isValidLabourPayment(data) {
+      return data.keys().hasAll([
+          'projectId', 'workerId', 'workerName', 'date', 'amount',
+          'paymentType', 'paymentMethod', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'workerId', 'workerName', 'date', 'amount',
+          'paymentType', 'paymentMethod', 'accountId', 'notes', 'isDemo',
+          'createdBy', 'createdAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'workerId', 128)
+        && isReqStr(data, 'workerName', 120)
+        && isReqStr(data, 'date', 20)
+        && data.amount is number && data.amount > 0
+        && data.paymentType in ['Wage', 'Advance']
+        && isReqStr(data, 'paymentMethod', 40)
+        && isOptStr(data, 'accountId', 128)
+        && isOptStr(data, 'notes', 500)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /labourPayments/{paymentId} {
+      allow get: if isAuthorizedPartner() && isValidId(paymentId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(paymentId)
+        && isValidLabourPayment(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAuthorizedPartner() && isValidId(paymentId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 11. Vendors & Contractors
+    function isValidVendor(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'vendorType', 'contactPerson', 'phone',
+          'servicesProvided', 'openingBalance', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'vendorType', 'contactPerson', 'phone', 'address',
+          'servicesProvided', 'openingBalance', 'notes', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 160)
+        && isReqStr(data, 'vendorType', 80)
+        && isReqStr(data, 'contactPerson', 120)
+        && isReqStr(data, 'phone', 30)
+        && isOptStr(data, 'address', 400)
+        && isReqStr(data, 'servicesProvided', 400)
+        && data.openingBalance is number
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /vendors/{vendorId} {
+      allow get: if isAuthorizedPartner() && isValidId(vendorId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(vendorId)
+        && isValidVendor(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(vendorId)
+        && isValidVendor(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'vendorType', 'contactPerson', 'phone', 'address',
+          'servicesProvided', 'openingBalance', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(vendorId) && existing().projectId == 'main-project';
+    }
+
+    // 12. Customers & Units
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'projectId', 'fullName', 'phone', 'unitNumber', 'floor', 'propertyType',
+          'bookingDate', 'agreementValue', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'fullName', 'phone', 'email', 'address', 'unitNumber', 'floor',
+          'propertyType', 'bookingDate', 'agreementDate', 'agreementValue', 'status',
+          'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'fullName', 160)
+        && isReqStr(data, 'phone', 30)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'address', 400)
+        && isReqStr(data, 'unitNumber', 40)
+        && isReqStr(data, 'floor', 40)
+        && isReqStr(data, 'propertyType', 60)
+        && isReqStr(data, 'bookingDate', 20)
+        && isOptStr(data, 'agreementDate', 20)
+        && data.agreementValue is number && data.agreementValue >= 0
+        && data.status in ['Booked', 'Active', 'Completed', 'Cancelled']
+        && isOptStr(data, 'notes', 1500)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /customers/{customerId} {
+      allow get: if isAuthorizedPartner() && isValidId(customerId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(customerId)
+        && isValidCustomer(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(customerId)
+        && isValidCustomer(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'phone', 'email', 'address', 'unitNumber', 'floor',
+          'propertyType', 'bookingDate', 'agreementDate', 'agreementValue',
+          'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(customerId) && existing().projectId == 'main-project';
+    }
+
+    // 13. Customer Receipts (Project Inflows - Terminal Voided Lock, No Silent Delete)
+    function isValidReceipt(data) {
+      return data.keys().hasAll([
+          'projectId', 'receiptNumber', 'receiptDate', 'customerId', 'customerName',
+          'unitNumber', 'amountReceived', 'amountInWords', 'paymentMethod', 'receivedBy',
+          'paymentPurpose', 'agreementValueSnapshot', 'previousOutstanding',
+          'remainingOutstanding', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'receiptNumber', 'receiptDate', 'customerId', 'customerName',
+          'unitNumber', 'amountReceived', 'amountInWords', 'paymentMethod', 'referenceNumber',
+          'receivedBy', 'accountId', 'accountName', 'paymentPurpose', 'agreementValueSnapshot',
+          'previousOutstanding', 'remainingOutstanding', 'notes', 'status', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'receiptNumber', 40)
+        && isReqStr(data, 'receiptDate', 20)
+        && isReqStr(data, 'customerId', 128)
+        && isReqStr(data, 'customerName', 160)
+        && isReqStr(data, 'unitNumber', 40)
+        && data.amountReceived is number && data.amountReceived > 0
+        && isReqStr(data, 'amountInWords', 400)
+        && isReqStr(data, 'paymentMethod', 40)
+        && isOptStr(data, 'referenceNumber', 120)
+        && data.receivedBy in ['Partner 1', 'Partner 2']
+        && isOptStr(data, 'accountId', 128)
+        && isOptStr(data, 'accountName', 120)
+        && isReqStr(data, 'paymentPurpose', 240)
+        && data.agreementValueSnapshot is number && data.agreementValueSnapshot >= 0
+        && data.previousOutstanding is number && data.previousOutstanding >= 0
+        && data.remainingOutstanding is number && data.remainingOutstanding >= 0
+        && isOptStr(data, 'notes', 1000)
+        && data.status in ['Issued', 'Voided']
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /receipts/{receiptId} {
+      allow get: if isAuthorizedPartner() && isValidId(receiptId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(receiptId)
+        && isValidReceipt(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(receiptId)
+        && isValidReceipt(incoming()) && isImmutableMeta()
+        && existing().status != 'Voided'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isAuthorizedPartner() && isValidId(receiptId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 14. Construction Tasks & Timeline
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'phase', 'startDate', 'dueDate', 'assignedTo',
+          'status', 'priority', 'estimatedCost', 'actualCost', 'progressPercent',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'phase', 'startDate', 'dueDate', 'assignedTo',
+          'contractorName', 'status', 'priority', 'estimatedCost', 'actualCost',
+          'progressPercent', 'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 180)
+        && isReqStr(data, 'phase', 80)
+        && isReqStr(data, 'startDate', 20)
+        && isReqStr(data, 'dueDate', 20)
+        && isReqStr(data, 'assignedTo', 120)
+        && isOptStr(data, 'contractorName', 160)
+        && data.status in ['Not Started', 'In Progress', 'Completed', 'Delayed']
+        && data.priority in ['Low', 'Medium', 'High', 'Critical']
+        && data.estimatedCost is number && data.estimatedCost >= 0
+        && data.actualCost is number && data.actualCost >= 0
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && isOptStr(data, 'notes', 1500)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isAuthorizedPartner() && isValidId(taskId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(taskId)
+        && isValidTask(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(taskId)
+        && isValidTask(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phase', 'startDate', 'dueDate', 'assignedTo', 'contractorName',
+          'status', 'priority', 'estimatedCost', 'actualCost', 'progressPercent',
+          'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(taskId) && existing().projectId == 'main-project';
+    }
+
+    // 15. Cash & Bank Accounts
+    function isValidAccount(data) {
+      return data.keys().hasAll([
+          'projectId', 'name', 'accountType', 'openingBalance',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'accountType', 'accountNumber', 'bankName',
+          'openingBalance', 'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'name', 120)
+        && data.accountType in ['Project Cash', 'Bank Account', 'UPI Account', 'Partner Account']
+        && isOptStr(data, 'accountNumber', 60)
+        && isOptStr(data, 'bankName', 120)
+        && data.openingBalance is number
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /accounts/{accountId} {
+      allow get: if isAuthorizedPartner() && isValidId(accountId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(accountId)
+        && isValidAccount(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(accountId)
+        && isValidAccount(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'accountType', 'accountNumber', 'bankName',
+          'openingBalance', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(accountId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 16. Account Transactions
+    function isValidAccountTx(data) {
+      return data.keys().hasAll([
+          'projectId', 'date', 'txType', 'direction', 'amount', 'accountId',
+          'accountName', 'description', 'reconciled', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'date', 'txType', 'direction', 'amount', 'accountId',
+          'accountName', 'toAccountId', 'toAccountName', 'referenceId', 'description',
+          'reconciled', 'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'date', 20)
+        && isReqStr(data, 'txType', 60)
+        && data.direction in ['Inflow', 'Outflow', 'Transfer']
+        && data.amount is number && data.amount != 0
+        && isReqStr(data, 'accountId', 128)
+        && isReqStr(data, 'accountName', 120)
+        && isOptStr(data, 'toAccountId', 128)
+        && isOptStr(data, 'toAccountName', 120)
+        && isOptStr(data, 'referenceId', 128)
+        && isReqStr(data, 'description', 400)
+        && data.reconciled is bool
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /accountTransactions/{txId} {
+      allow get: if isAuthorizedPartner() && isValidId(txId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(txId)
+        && isValidAccountTx(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(txId)
+        && isValidAccountTx(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reconciled', 'notes', 'updatedAt']);
+      allow delete: if isAuthorizedPartner() && isValidId(txId)
+        && existing().projectId == 'main-project' && existing().isDemo == true;
+    }
+
+    // 17. Pending Payments
+    function isValidPendingPayment(data) {
+      return data.keys().hasAll([
+          'projectId', 'partyType', 'partyName', 'totalDue', 'amountPaid',
+          'dueDate', 'priority', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'partyType', 'partyName', 'totalDue', 'amountPaid',
+          'dueDate', 'priority', 'status', 'notes', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && data.partyType in ['Vendor', 'Contractor', 'Labour', 'Supplier', 'Customer Due']
+        && isReqStr(data, 'partyName', 160)
+        && data.totalDue is number && data.totalDue >= 0
+        && data.amountPaid is number && data.amountPaid >= 0
+        && isReqStr(data, 'dueDate', 20)
+        && data.priority in ['Low', 'Medium', 'High', 'Urgent']
+        && data.status in ['Pending', 'Partial', 'Paid', 'Overdue']
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /pendingPayments/{pendingId} {
+      allow get: if isAuthorizedPartner() && isValidId(pendingId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(pendingId)
+        && isValidPendingPayment(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(pendingId)
+        && isValidPendingPayment(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'partyType', 'partyName', 'totalDue', 'amountPaid',
+          'dueDate', 'priority', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(pendingId) && existing().projectId == 'main-project';
+    }
+
+    // 18. Documents Vault
+    function isValidProjectDocument(data) {
+      return data.keys().hasAll([
+          'projectId', 'title', 'category', 'fileName', 'documentDate',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'category', 'fileName', 'fileType', 'fileSize',
+          'fileUrl', 'documentDate', 'relatedType', 'relatedName', 'notes',
+          'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'title', 180)
+        && isReqStr(data, 'category', 80)
+        && isReqStr(data, 'fileName', 240)
+        && isOptStr(data, 'fileType', 100)
+        && isOptNum(data, 'fileSize')
+        && isOptSafeUrl(data, 'fileUrl', 250000)
+        && isReqStr(data, 'documentDate', 20)
+        && isOptStr(data, 'relatedType', 60)
+        && isOptStr(data, 'relatedName', 160)
+        && isOptStr(data, 'notes', 1000)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /documents/{docId} {
+      allow get: if isAuthorizedPartner() && isValidId(docId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(docId)
+        && isValidProjectDocument(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(docId)
+        && isValidProjectDocument(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'documentDate', 'relatedType', 'relatedName', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(docId) && existing().projectId == 'main-project';
+    }
+
+    // 19. Issues & Safety
+    function isValidSiteIssue(data) {
+      return data.keys().hasAll([
+          'projectId', 'title', 'description', 'dateReported', 'priority',
+          'category', 'assignedTo', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'description', 'dateReported', 'priority',
+          'category', 'assignedTo', 'status', 'resolution', 'resolutionDate',
+          'relatedTaskName', 'photos', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'title', 180)
+        && isReqStr(data, 'description', 2000)
+        && isReqStr(data, 'dateReported', 20)
+        && data.priority in ['Low', 'Medium', 'High', 'Critical']
+        && isReqStr(data, 'category', 80)
+        && isReqStr(data, 'assignedTo', 120)
+        && data.status in ['Open', 'In Progress', 'Resolved', 'Closed']
+        && isOptStr(data, 'resolution', 1500)
+        && isOptStr(data, 'resolutionDate', 20)
+        && isOptStr(data, 'relatedTaskName', 180)
+        && isValidPhotoList(data, 'photos', 4)
+        && isOptBool(data, 'isDemo')
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /issues/{issueId} {
+      allow get: if isAuthorizedPartner() && isValidId(issueId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(issueId)
+        && isValidSiteIssue(incoming()) && isValidCreateMeta();
+      allow update: if isAuthorizedPartner() && isValidId(issueId)
+        && isValidSiteIssue(incoming()) && isImmutableMeta()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'priority', 'category', 'assignedTo',
+          'status', 'resolution', 'resolutionDate', 'relatedTaskName', 'photos', 'updatedAt'
+        ]);
+      allow delete: if isAuthorizedPartner() && isValidId(issueId) && existing().projectId == 'main-project';
+    }
+
+    // 20. Immutable Financial Audit Logs (Append-Only)
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'projectId', 'entityType', 'entityId', 'action', 'summary',
+          'actorEmail', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'entityType', 'entityId', 'action', 'summary',
+          'beforeSummary', 'afterSummary', 'actorEmail', 'actorName',
+          'createdBy', 'createdAt'
+        ])
+        && data.projectId == 'main-project'
+        && isReqStr(data, 'entityType', 60)
+        && isReqStr(data, 'entityId', 128)
+        && data.action in ['Create', 'Update', 'Void', 'Adjustment', 'DeleteDemo']
+        && isReqStr(data, 'summary', 500)
+        && isOptStr(data, 'beforeSummary', 1000)
+        && isOptStr(data, 'afterSummary', 1000)
+        && isReqStr(data, 'actorEmail', 160)
+        && data.actorEmail.lower() == request.auth.token.email.lower()
+        && isOptStr(data, 'actorName', 120)
+        && isReqStr(data, 'createdBy', 128);
+    }
+
+    match /auditLogs/{auditId} {
+      allow get: if isAuthorizedPartner() && isValidId(auditId) && isScopedRead();
+      allow list: if isAuthorizedPartner() && resource.data.projectId == 'main-project';
+      allow create: if isAuthorizedPartner() && isValidId(auditId)
+        && isValidAuditLog(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

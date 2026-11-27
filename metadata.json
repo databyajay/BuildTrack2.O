@@ -1,0 +1,6 @@
+{
+  "name": "BuildTrack",
+  "description": "Full-stack construction project management, financial ledger, partner investment, inventory, labour, and customer billing ERP for joint residential construction partners.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
