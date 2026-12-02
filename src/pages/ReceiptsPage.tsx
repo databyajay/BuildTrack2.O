@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Ban, Building2, Eye, Plus, Printer, Search } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertCircle, Ban, Building2, CheckCircle2, Download, ExternalLink, Eye, Loader2, Plus, Printer, Search } from 'lucide-react';
 import { useBuildTrack } from '../context/BuildTrackContext';
 import {
   MAIN_PROJECT_ID,
@@ -8,6 +8,17 @@ import {
   type ReceiptRecord,
 } from '../types/buildtrack';
 import { formatDateIN, formatINR, numberToIndianWords, todayISO } from '../utils/format';
+import {
+  buildGmailComposeUrl,
+  buildReceiptGmailBody,
+  buildReceiptGmailSubject,
+  buildReceiptWhatsAppMessage,
+  buildWhatsAppUrl,
+  canSharePdfNatively,
+  downloadPdfBlob,
+  generateReceiptPdf,
+  openExternalShareUrl,
+} from '../utils/receiptShare';
 import { btnDanger, btnPrimary, btnSecondary, EmptyState, inputClass, labelClass, Modal, StatusText } from '../components/ui/Modal';
 
 export function ReceiptsPage() {
@@ -18,6 +29,29 @@ export function ReceiptsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [previewReceipt, setPreviewReceipt] = useState<ReceiptRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const receiptDocRef = useRef<HTMLDivElement | null>(null);
+  const [sharingChannel, setSharingChannel] = useState<'whatsapp' | 'gmail' | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    title: string;
+    detail: string;
+    actionUrl?: string;
+    actionLabel?: string;
+    fileName?: string;
+    pdfBlob?: Blob;
+  } | null>(null);
+
+  const openReceiptPreview = (r: ReceiptRecord) => {
+    setShareFeedback(null);
+    setSharingChannel(null);
+    setPreviewReceipt(r);
+  };
+
+  const closeReceiptPreview = () => {
+    setShareFeedback(null);
+    setSharingChannel(null);
+    setPreviewReceipt(null);
+  };
 
   const [form, setForm] = useState({
     receiptDate: todayISO(),
@@ -149,7 +183,7 @@ export function ReceiptsPage() {
       }
 
       setModalOpen(false);
-      setPreviewReceipt({ id: receiptId, projectId: MAIN_PROJECT_ID, createdBy: '', ...newRecord });
+      openReceiptPreview({ id: receiptId, projectId: MAIN_PROJECT_ID, createdBy: '', ...newRecord });
     } finally {
       setSaving(false);
     }
@@ -172,7 +206,114 @@ export function ReceiptsPage() {
         },
       }
     );
-    setPreviewReceipt(null);
+    closeReceiptPreview();
+  };
+
+  const handleShareWhatsApp = async (receipt: ReceiptRecord) => {
+    if (!receiptDocRef.current || sharingChannel) return;
+    setSharingChannel('whatsapp');
+    setShareFeedback(null);
+
+    const message = buildReceiptWhatsAppMessage(receipt);
+    const whatsappUrl = buildWhatsAppUrl(message);
+
+    try {
+      const { blob, file, fileName } = await generateReceiptPdf(receiptDocRef.current, receipt.receiptNumber);
+
+      if (canSharePdfNatively(file)) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: `Payment Receipt ${receipt.receiptNumber}`,
+            text: message,
+          });
+          setShareFeedback({
+            type: 'success',
+            title: 'Receipt PDF ready in share sheet',
+            detail:
+              'Choose WhatsApp and select the intended recipient to review the message and send the PDF.',
+            actionUrl: whatsappUrl,
+            actionLabel: 'Open WhatsApp with Message',
+            fileName,
+            pdfBlob: blob,
+          });
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            setShareFeedback({
+              type: 'info',
+              title: 'Native sharing cancelled',
+              detail:
+                'You can still download the PDF below or open WhatsApp with the pre-filled message to choose a recipient manually.',
+              actionUrl: whatsappUrl,
+              actionLabel: 'Open WhatsApp',
+              fileName,
+              pdfBlob: blob,
+            });
+            return;
+          }
+          // Fall through to PDF download + WhatsApp web/app link if native share fails
+        }
+      }
+
+      downloadPdfBlob(blob, fileName);
+      openExternalShareUrl(whatsappUrl);
+      setShareFeedback({
+        type: 'success',
+        title: `PDF downloaded (${fileName})`,
+        detail:
+          'Direct PDF attachment to WhatsApp is not supported by this browser. Select the intended recipient in WhatsApp, review the pre-filled message, and manually attach the downloaded PDF before sending.',
+        actionUrl: whatsappUrl,
+        actionLabel: 'Open WhatsApp',
+        fileName,
+        pdfBlob: blob,
+      });
+    } catch {
+      setShareFeedback({
+        type: 'error',
+        title: 'Could not generate receipt PDF',
+        detail:
+          'Please try again, or use the "Print / Save as PDF" button at the top of the receipt.',
+      });
+    } finally {
+      setSharingChannel(null);
+    }
+  };
+
+  const handleShareGmail = async (receipt: ReceiptRecord) => {
+    if (!receiptDocRef.current || sharingChannel) return;
+    setSharingChannel('gmail');
+    setShareFeedback(null);
+
+    const subject = buildReceiptGmailSubject(receipt);
+    const body = buildReceiptGmailBody(receipt);
+    const gmailUrl = buildGmailComposeUrl(subject, body);
+
+    try {
+      const { blob, fileName } = await generateReceiptPdf(receiptDocRef.current, receipt.receiptNumber);
+
+      downloadPdfBlob(blob, fileName);
+      openExternalShareUrl(gmailUrl);
+      setShareFeedback({
+        type: 'success',
+        title: `PDF downloaded (${fileName})`,
+        detail:
+          'Gmail compose opened with a pre-filled subject and message. Because browsers cannot auto-attach local files to Gmail, please choose the recipient, review the message, and manually attach the downloaded PDF before sending.',
+        actionUrl: gmailUrl,
+        actionLabel: 'Open Gmail Compose',
+        fileName,
+        pdfBlob: blob,
+      });
+    } catch {
+      setShareFeedback({
+        type: 'error',
+        title: 'Could not generate receipt PDF',
+        detail:
+          'Please try again, or use the "Print / Save as PDF" button at the top of the receipt.',
+      });
+    } finally {
+      setSharingChannel(null);
+    }
   };
 
   return (
@@ -283,7 +424,7 @@ export function ReceiptsPage() {
                       <td className="py-3 px-4 text-right">
                         <button
                           type="button"
-                          onClick={() => setPreviewReceipt(r)}
+                          onClick={() => openReceiptPreview(r)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -454,8 +595,8 @@ export function ReceiptsPage() {
       {/* Printable Official Receipt View */}
       {previewReceipt && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto"
-          onClick={() => setPreviewReceipt(null)}
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-start sm:items-center justify-center p-4 overflow-y-auto"
+          onClick={closeReceiptPreview}
         >
           <div
             className="w-full max-w-3xl bg-white rounded-xl shadow-2xl overflow-hidden my-6"
@@ -485,7 +626,7 @@ export function ReceiptsPage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setPreviewReceipt(null)}
+                  onClick={closeReceiptPreview}
                   className="px-3 py-1.5 text-xs text-slate-300 hover:text-white"
                 >
                   Close
@@ -494,7 +635,7 @@ export function ReceiptsPage() {
             </div>
 
             {/* Printable Receipt Document */}
-            <div className="p-8 sm:p-10 bg-white text-slate-900">
+            <div ref={receiptDocRef} className="p-8 sm:p-10 bg-white text-slate-900">
               <div className="flex items-start justify-between pb-6 border-b-2 border-slate-900">
                 <div>
                   <div className="flex items-center gap-2">
@@ -584,6 +725,104 @@ export function ReceiptsPage() {
                   <div className="text-[11px] text-slate-500">Authorized Signatory</div>
                 </div>
               </div>
+            </div>
+
+            {/* Receipt Sharing Options (Bottom Footer — Hidden When Printing) */}
+            <div className="px-6 sm:px-10 py-4 bg-slate-50 border-t border-slate-200 space-y-3 no-print">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800">Share Receipt as PDF</div>
+                  <div className="text-[11px] text-slate-500">
+                    Choose recipient and review message before sending.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={sharingChannel !== null}
+                    onClick={() => handleShareWhatsApp(previewReceipt)}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors disabled:opacity-60 cursor-pointer flex-1 sm:flex-none"
+                  >
+                    {sharingChannel === 'whatsapp' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.59 5.96L0 24l6.29-1.65a11.87 11.87 0 0 0 5.77 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.18-1.24-6.17-3.47-8.42ZM12.06 21.8h-.01a9.87 9.87 0 0 1-5.04-1.38l-.36-.21-3.73.98 1-3.64-.24-.37a9.86 9.86 0 0 1-1.52-5.26c0-5.46 4.44-9.9 9.91-9.9 2.65 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.9 7c0 5.46-4.45 9.88-9.91 9.88Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.48-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.21 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z" />
+                      </svg>
+                    )}
+                    <span>{sharingChannel === 'whatsapp' ? 'Preparing PDF…' : 'Share via WhatsApp'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={sharingChannel !== null}
+                    onClick={() => handleShareGmail(previewReceipt)}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors disabled:opacity-60 cursor-pointer flex-1 sm:flex-none"
+                  >
+                    {sharingChannel === 'gmail' ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-red-600" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#EA4335"
+                          d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2Zm0 4.25-8 5-8-5V6l8 5 8-5v2.25Z"
+                        />
+                      </svg>
+                    )}
+                    <span>{sharingChannel === 'gmail' ? 'Preparing PDF…' : 'Share via Gmail'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {shareFeedback && (
+                <div
+                  role={shareFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    shareFeedback.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-800'
+                      : shareFeedback.type === 'info'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {shareFeedback.type === 'error' ? (
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <div className="font-semibold">{shareFeedback.title}</div>
+                      <p className="mt-0.5 leading-relaxed opacity-90">{shareFeedback.detail}</p>
+                    </div>
+                  </div>
+                  {(shareFeedback.actionUrl || shareFeedback.pdfBlob) && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                      {shareFeedback.pdfBlob && shareFeedback.fileName && (
+                        <button
+                          type="button"
+                          onClick={() => downloadPdfBlob(shareFeedback.pdfBlob!, shareFeedback.fileName!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download PDF
+                        </button>
+                      )}
+                      {shareFeedback.actionUrl && shareFeedback.actionLabel && (
+                        <a
+                          href={shareFeedback.actionUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-md"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          {shareFeedback.actionLabel}
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
